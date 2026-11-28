@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+[0.9.0] - 28-11-2026
+### Changed
+- Dependency updates: Dapper 2.1.89 -> 2.1.100, Npgsql 10.0.3 -> 11.0.0 (dropped the now-redundant Npgsql.DependencyInjection package; Npgsql 11 ships the DI extensions itself), protobuf-net 3.4.40 -> 3.4.51, RabbitMQ.Client 7.2.2 -> 7.3.0, Serilog.AspNetCore 10.0.0 -> 11.0.0
+
 [0.8.0] - 15-11-2026
 ### Changed
 - Map the GTFS-RT `VehicleDescriptor` (vehicle id, label, license plate) from vehicle positions into the database, so the API can expose which vehicle is driving a trip
