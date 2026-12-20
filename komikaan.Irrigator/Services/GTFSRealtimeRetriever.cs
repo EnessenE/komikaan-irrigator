@@ -465,6 +465,7 @@ namespace komikaan.Irrigator.Services
                         DepartureTime = GetTime(update.Departure?.Time),
                         DepartureUncertainty = update.Departure?.Uncertainty,
                         ScheduleRelationship = update.ScheduleRelationship.ToString(),
+                        StartDate = tripBundle.Item1.TripUpdate?.Trip?.StartDate.ToServiceDate(),
                     }).ToArray();
                     stopTimeUpdates.AddRange(updatesArray);
                 }
@@ -513,7 +514,8 @@ namespace komikaan.Irrigator.Services
                 VehicleId = tripUpdate.TripUpdate?.Vehicle?.Id,
                 VehicleLabel = tripUpdate.TripUpdate?.Vehicle?.Label,
                 VehicleLicensePlate = tripUpdate.TripUpdate?.Vehicle?.LicensePlate,
-                VehicleWheelchairAccessible = tripUpdate.TripUpdate?.Vehicle?.WheelchairAccessible.ToString()
+                VehicleWheelchairAccessible = tripUpdate.TripUpdate?.Vehicle?.WheelchairAccessible.ToString(),
+                StartDate = tripUpdate.TripUpdate?.Trip?.StartDate.ToServiceDate()
             }).ToArray();
 
             var command = new NpgsqlCommand("CALL public.upsert_trip_updates(@updates)", dbConnection)

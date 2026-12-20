@@ -39,5 +39,12 @@ namespace komikaan.Irrigator.Models
 
         [PgName("measurement_time")]
         public DateTimeOffset? MeasurementTime { get; set; }
+
+        /// <summary>
+        /// Service date this update belongs to (TripDescriptor.start_date). The same trip can
+        /// be published once per service date, so readers need it to pick the right update.
+        /// </summary>
+        [PgName("start_date")]
+        public DateOnly? StartDate { get; set; }
     }
 }

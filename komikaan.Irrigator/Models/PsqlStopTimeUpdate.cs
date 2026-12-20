@@ -15,6 +15,8 @@
         public DateTimeOffset? DepartureTime { get; set; }
         public int? DepartureUncertainty { get; set; }
         public string ScheduleRelationship { get; set; }
+        /// <summary>Service date of the trip update this row came from (TripDescriptor.start_date).</summary>
+        public DateOnly? StartDate { get; set; }
     }
 
 }
