@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+[0.9.1] - 20-12-2026
+### Added
+- Map `TripDescriptor.start_date` into `trip_updates.start_date` and `trip_updates_stop_times.start_date`, so the read functions can tell the update for one service date from the update for another. OpenOV publishes the same trip once per service date (entity ids such as `20261220:399210348` and `20261221:399210348`); without the column the stop/departure queries could not tell them apart and multiplied every stop (an 11-stop trip rendered as 44 rows, half reported as skipped because the next day's times are +24h)
+
 [0.9.0] - 28-11-2026
 ### Changed
 - Dependency updates: Dapper 2.1.89 -> 2.1.100, Npgsql 10.0.3 -> 11.0.0 (dropped the now-redundant Npgsql.DependencyInjection package; Npgsql 11 ships the DI extensions itself), protobuf-net 3.4.40 -> 3.4.51, RabbitMQ.Client 7.2.2 -> 7.3.0, Serilog.AspNetCore 10.0.0 -> 11.0.0
