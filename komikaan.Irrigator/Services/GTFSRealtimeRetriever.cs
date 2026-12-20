@@ -534,10 +534,10 @@ namespace komikaan.Irrigator.Services
         private async Task ProcessAlertUpdateAsync(RealTimeFeed feed, NpgsqlConnection dbConnection, IEnumerable<FeedEntity> alertUpdates)
         {
             _logger.LogInformation("Inserting alert updates");
-            using var transaction = await dbConnection.BeginTransactionAsync();
+            var alerts = alertUpdates.ToList();
 
             // Map FeedEntity to PsqlAlertUpdate
-            var updatesArray = alertUpdates.Select(tripUpdate => new PsqlAlertUpdate
+            var updatesArray = alerts.Select(tripUpdate => new PsqlAlertUpdate
             {
                 Id = tripUpdate.Id,
                 DataOrigin = feed.SupplierConfigurationName,
@@ -552,74 +552,135 @@ namespace komikaan.Irrigator.Services
 
             }).ToArray();
 
-            // Insert PsqlAlertUpdate array using a stored procedure
-            var alertUpdateCommand = new NpgsqlCommand("CALL public.upsert_alert_update(@updates)", dbConnection)
+            // Alerts and their active periods are committed first, in their own transaction.
+            //
+            // The informed entities used to share this transaction, so one failure there - a
+            // deadlock on alert_entities, which happens when the every-minute cleanup deletes
+            // rows while this feed inserts them - rolled the whole feed back. The alerts then
+            // kept their previous last_updated, the cleanup removed them after five minutes and
+            // the next poll re-created them, which is why the change history of a whole feed
+            // filled up with created/deleted pairs at once (427 OpenOV alerts twice a day).
+            await ExecuteWithDeadlockRetryAsync("alert updates", async () =>
             {
-                CommandType = CommandType.Text,
-                Transaction = transaction
-            };
+                using var transaction = await dbConnection.BeginTransactionAsync();
 
-            var alertUpdateParam = alertUpdateCommand.Parameters.AddWithValue("@updates", updatesArray);
-            //alertUpdateParam.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Composite;
-
-            await alertUpdateCommand.ExecuteNonQueryAsync();
-
-            // Insert active periods for each alert
-            var activePeriodInserts = new List<PsqlActivePeriod>();
-            foreach (var tripUpdate in alertUpdates)
-            {
-                if (tripUpdate.Alert?.ActivePeriod?.Count > 0)
+                var alertUpdateCommand = new NpgsqlCommand("CALL public.upsert_alert_update(@updates)", dbConnection)
                 {
-                    foreach (var period in tripUpdate.Alert.ActivePeriod)
-                    {
-                        activePeriodInserts.Add(new PsqlActivePeriod
-                        {
-                            id = tripUpdate.Id,
-                            data_origin = feed.SupplierConfigurationName,
-                            start_time = GetTime((long?)period.Start),
-                            end_time = GetTime((long?)period.End)
-                        });
-                    }
-                }
-            }
-
-            // Insert active periods into alert_active_periods table
-            if (activePeriodInserts.Any())
-            {
-                var activePeriodCommand = new NpgsqlCommand(
-                    @"INSERT INTO public.alert_active_periods (id, data_origin, start_time, end_time)
-                      VALUES (@id, @data_origin, @start_time, @end_time)
-                      ON CONFLICT (id, data_origin) DO NOTHING;",
-                    dbConnection)
-                {
+                    CommandType = CommandType.Text,
                     Transaction = transaction
                 };
 
-                foreach (var alertPeriod in activePeriodInserts)
-                {
-                    activePeriodCommand.Parameters.Clear();
-                    activePeriodCommand.Parameters.AddWithValue("@id", alertPeriod.id);
-                    activePeriodCommand.Parameters.AddWithValue("@data_origin", alertPeriod.data_origin);
-                    activePeriodCommand.Parameters.AddWithValue("@start_time", alertPeriod.start_time.HasValue ? (object)alertPeriod.start_time.Value : DBNull.Value);
-                    activePeriodCommand.Parameters.AddWithValue("@end_time", alertPeriod.end_time.HasValue ? (object)alertPeriod.end_time.Value : DBNull.Value);
+                var alertUpdateParam = alertUpdateCommand.Parameters.AddWithValue("@updates", updatesArray);
+                //alertUpdateParam.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Composite;
 
-                    await activePeriodCommand.ExecuteNonQueryAsync();
+                await alertUpdateCommand.ExecuteNonQueryAsync();
+
+                // Insert active periods for each alert
+                var activePeriodInserts = new List<PsqlActivePeriod>();
+                foreach (var tripUpdate in alerts)
+                {
+                    if (tripUpdate.Alert?.ActivePeriod?.Count > 0)
+                    {
+                        foreach (var period in tripUpdate.Alert.ActivePeriod)
+                        {
+                            activePeriodInserts.Add(new PsqlActivePeriod
+                            {
+                                id = tripUpdate.Id,
+                                data_origin = feed.SupplierConfigurationName,
+                                start_time = GetTime((long?)period.Start),
+                                end_time = GetTime((long?)period.End)
+                            });
+                        }
+                    }
+                }
+
+                // Insert active periods into alert_active_periods table
+                if (activePeriodInserts.Any())
+                {
+                    // Refresh an existing period instead of ignoring it: the cleanup no longer
+                    // prunes periods on its own five-minute timer (they now follow the alert row
+                    // and cascade with it), so DO NOTHING would freeze the first period we ever
+                    // saw. "Ongoing" periods (no end time) carry a rolling start of "now" in some
+                    // feeds - keep the original start for those, otherwise every poll would look
+                    // like a change.
+                    var activePeriodCommand = new NpgsqlCommand(
+                        @"INSERT INTO public.alert_active_periods (id, data_origin, start_time, end_time)
+                          VALUES (@id, @data_origin, @start_time, @end_time)
+                          ON CONFLICT (id, data_origin) DO UPDATE
+                          SET start_time = CASE
+                                  WHEN alert_active_periods.end_time IS NULL AND EXCLUDED.end_time IS NULL
+                                      THEN alert_active_periods.start_time
+                                  ELSE EXCLUDED.start_time
+                              END,
+                              end_time = EXCLUDED.end_time,
+                              last_updated = now();",
+                        dbConnection)
+                    {
+                        Transaction = transaction
+                    };
+
+                    foreach (var alertPeriod in activePeriodInserts)
+                    {
+                        activePeriodCommand.Parameters.Clear();
+                        activePeriodCommand.Parameters.AddWithValue("@id", alertPeriod.id);
+                        activePeriodCommand.Parameters.AddWithValue("@data_origin", alertPeriod.data_origin);
+                        activePeriodCommand.Parameters.AddWithValue("@start_time", alertPeriod.start_time.HasValue ? (object)alertPeriod.start_time.Value : DBNull.Value);
+                        activePeriodCommand.Parameters.AddWithValue("@end_time", alertPeriod.end_time.HasValue ? (object)alertPeriod.end_time.Value : DBNull.Value);
+
+                        await activePeriodCommand.ExecuteNonQueryAsync();
+                    }
+                }
+
+                await transaction.CommitAsync();
+            });
+
+            // Process informed Entities in a separate unit of work: a failure here can no
+            // longer invalidate the alert rows, it only costs the agency/route/trip/stop links
+            // until the next poll.
+            foreach (var chunk in alerts.FindAll(entity => entity.Alert != null).Chunk(500))
+            {
+                try
+                {
+                    await ExecuteWithDeadlockRetryAsync("informed entities", () => InformEntitiesAsync(feed, chunk.ToList(), dbConnection));
+                    _logger.LogInformation("Processed new {Entities} alerts", chunk.Length);
+                }
+                catch (PostgresException ex) when (IsTransientDatabaseError(ex))
+                {
+                    _logger.LogWarning(
+                        "Giving up on informed entities for {Entities} alerts after repeated deadlocks; the alerts themselves are stored and the links are refreshed on the next poll.",
+                        chunk.Length);
                 }
             }
 
-            // Process informed Entities
-            foreach (var chunk in alertUpdates.ToList().FindAll(entity => entity.Alert != null).Chunk(500))
-            {
-                await InformEntitiesAsync(feed, chunk.ToList(), dbConnection);
-                _logger.LogInformation("Processed new {Entities} alerts", chunk.Count());
-            }
-
-            await transaction.CommitAsync();
             _logger.LogInformation("Finished inserting trip updates, active periods, and informed Entities");
         }
 
+        /// <summary>
+        /// Deadlocks (40P01) and serialization failures (40001) are expected when several feeds
+        /// insert into the realtime tables while the cleanup job deletes from them; they abort
+        /// the transaction but the work can simply be retried.
+        /// </summary>
+        private static bool IsTransientDatabaseError(PostgresException ex)
+        {
+            return ex.SqlState is PostgresErrorCodes.DeadlockDetected or PostgresErrorCodes.SerializationFailure;
+        }
 
-
+        private async Task ExecuteWithDeadlockRetryAsync(string operation, Func<Task> action, int attempts = 3)
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await action();
+                    return;
+                }
+                catch (PostgresException ex) when (IsTransientDatabaseError(ex) && attempt < attempts)
+                {
+                    _logger.LogWarning(ex, "Deadlock during {Operation} (attempt {Attempt}/{Attempts}), retrying", operation, attempt, attempts);
+                    await Task.Delay(TimeSpan.FromMilliseconds(200 * attempt));
+                }
+            }
+        }
 
         private async Task ProcessVehiclePositionAsync(RealTimeFeed feed, NpgsqlConnection dbConnection, List<Tuple<FeedEntity, VehiclePosition>> vehicleUpdates)
         {
