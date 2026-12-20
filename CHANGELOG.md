@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 ### Added
 - Map `TripDescriptor.start_date` into `trip_updates.start_date` and `trip_updates_stop_times.start_date`, so the read functions can tell the update for one service date from the update for another. OpenOV publishes the same trip once per service date (entity ids such as `20261220:399210348` and `20261221:399210348`); without the column the stop/departure queries could not tell them apart and multiplied every stop (an 11-stop trip rendered as 44 rows, half reported as skipped because the next day's times are +24h)
 
+### Fixed
+- Alerts no longer flap: `ProcessAlertUpdateAsync` committed alerts, active periods and informed entities as one unit of work, so a single deadlock on `alert_entities` (seen in production) rolled the whole feed back. The alerts kept their old `last_updated`, the every-minute cleanup removed them after five minutes and the next poll re-created them - which filled the alert change history with created/deleted pairs for every alert of a feed at once (427 OpenOV alerts twice a day). Alerts and periods now commit first and the informed entities afterwards, so a deadlock there only costs the agency/route/trip/stop links until the next poll
+- Deadlocks (40P01) and serialization failures (40001) are retried up to three times; they are expected while several feeds insert into the realtime tables and the cleanup job deletes from them
+- An existing active period is updated instead of being ignored (`ON CONFLICT DO NOTHING` froze the first period we ever saw once the cleanup stopped pruning periods on its own timer), keeping the original start for ongoing periods that send a rolling `now`
+
 [0.9.0] - 28-11-2026
 ### Changed
 - Dependency updates: Dapper 2.1.89 -> 2.1.100, Npgsql 10.0.3 -> 11.0.0 (dropped the now-redundant Npgsql.DependencyInjection package; Npgsql 11 ships the DI extensions itself), protobuf-net 3.4.40 -> 3.4.51, RabbitMQ.Client 7.2.2 -> 7.3.0, Serilog.AspNetCore 10.0.0 -> 11.0.0
